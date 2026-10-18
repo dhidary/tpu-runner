@@ -28,6 +28,12 @@ gcloud auth application-default login
 gcloud config set project YOUR_PROJECT_ID
 ```
 
+Submissions use refreshable Application Default Credentials (ADC), including
+bundle/spec uploads and remote YAML downloads. Deployment and TPU management
+still require `gcloud`; its login is separate from ADC. For unattended
+submissions, use an attached service account or Workload Identity Federation:
+human ADC credentials can still require interactive reauthentication.
+
 ## Set up the runner
 
 Create an example deployment:
@@ -101,7 +107,11 @@ tpu-runner cancel JOB_ID
 ```
 
 Spot preemption and infrastructure failures return a job to
-`pending` with the same region and checkpoint directory. Application and setup
+`pending` with the same region and checkpoint directory by default. Set
+`retry_on_infrastructure_failure: false` on a job that cannot safely restart;
+infrastructure interruption then makes that job terminal instead of requeuing it.
+Use a controller that supports this field (0.1.11 or newer); updating only the
+client does not enable it. Application and setup
 failures are terminal. TPU Runner schedules higher-priority jobs first. Within
 each priority it considers the most constrained jobs first and moves flexible
 jobs to alternative idle TPUs when that allows more jobs to run.
