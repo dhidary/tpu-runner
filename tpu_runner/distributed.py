@@ -1068,13 +1068,27 @@ ln -s "$target" "$link"
         return f"""
 CACHE_ROOT={shlex.quote(self.cache_root)}
 mkdir -p "$CACHE_ROOT"
+try_remove_cache() {{
+  local blocked
+  # Removing a tree can destroy writable entries before reaching a protected
+  # directory. Check the whole directory hierarchy before attempting eviction.
+  if ! blocked="$(find "$1" -type d \\( ! -writable -o ! -executable \\) -print -quit)"; then
+    return 1
+  fi
+  if [[ -n "$blocked" ]]; then
+    return 1
+  fi
+  rm -rf -- "$1"
+}}
 for cache_dir in "$CACHE_ROOT"/*; do
   [[ -d "$cache_dir" ]] || continue
   keep=0
   for declared_key in {declared}; do
     [[ "$(basename "$cache_dir")" == "$declared_key" ]] && keep=1
   done
-  [[ "$keep" == "1" ]] || rm -rf "$cache_dir"
+  if [[ "$keep" != "1" ]] && ! try_remove_cache "$cache_dir"; then
+    echo "[runner] keeping protected cache: $cache_dir" >&2
+  fi
 done
 {''.join(prepare_lines)}
 minimum_free_kb="${{TPU_RUNNER_MIN_ROOT_FREE_KB:-{MINIMUM_ROOT_FREE_KB}}}"
@@ -1083,13 +1097,18 @@ if [[ ! "$minimum_free_kb" =~ ^[0-9]+$ ]] || (( minimum_free_kb < 1048576 )); th
   exit 2
 fi
 free_kb="$(df --output=avail / | tail -n 1 | tr -d ' ' || echo 0)"
-while [[ "$free_kb" =~ ^[0-9]+$ ]] && (( free_kb < minimum_free_kb )); do
-  victim="$(find "$CACHE_ROOT" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %p\n' | sort -n | head -n 1 | cut -d' ' -f2-)"
-  [[ -n "$victim" ]] || break
-  echo "[runner] evicting cache for disk pressure: $victim"
-  rm -rf "$victim"
-  free_kb="$(df --output=avail / | tail -n 1 | tr -d ' ' || echo 0)"
-done
+if [[ "$free_kb" =~ ^[0-9]+$ ]] && (( free_kb < minimum_free_kb )); then
+  while IFS= read -r -d '' victim; do
+    if ! try_remove_cache "$victim"; then
+      continue
+    fi
+    echo "[runner] evicted cache for disk pressure: $victim"
+    free_kb="$(df --output=avail / | tail -n 1 | tr -d ' ' || echo 0)"
+    if [[ ! "$free_kb" =~ ^[0-9]+$ ]] || (( free_kb >= minimum_free_kb )); then
+      break
+    fi
+  done < <(find "$CACHE_ROOT" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %p\\0' | sort -zn | cut -z -d' ' -f2-)
+fi
 if [[ ! "$free_kb" =~ ^[0-9]+$ ]] || (( free_kb < minimum_free_kb )); then
   echo "[runner] unsafe root disk: free_kb=$free_kb required_kb=$minimum_free_kb" >&2
   exit 2
