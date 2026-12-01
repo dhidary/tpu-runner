@@ -12,7 +12,7 @@ JOB_PRIORITY_RANK = {"low": 0, "normal": 1, "high": 2}
 
 
 def pending_job_accepts_entry(job: JobRecord, entry) -> bool:
-    if job.status != "pending":
+    if job.status != "pending" or not entry.schedulable:
         return False
     if job.spec.zone and job.spec.zone != entry.zone:
         return False

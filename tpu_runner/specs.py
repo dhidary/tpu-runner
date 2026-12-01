@@ -100,6 +100,7 @@ class TPUEntry:
     chip_limit: int = 0
     runner_name: str = ""
     keep_warm_count: int = 0
+    schedulable: bool = True
 
     @property
     def adopted(self) -> bool:
@@ -340,6 +341,7 @@ def fleet_spec_from_dict(data: dict[str, Any]) -> FleetSpec:
             "provisioning_model",
             "chip_limit",
             "keep_warm_count",
+            "schedulable",
         }
         unknown = sorted(set(raw) - allowed_entry_fields)
         if unknown:
@@ -362,6 +364,9 @@ def fleet_spec_from_dict(data: dict[str, Any]) -> FleetSpec:
         if chip_limit <= 0:
             raise ValueError("each TPU entry requires chip_limit > 0")
         existing = raw.get("existing")
+        schedulable = raw.get("schedulable", True)
+        if not isinstance(schedulable, bool) or (not schedulable and not existing):
+            raise ValueError("schedulable must be a boolean and can only be false for an adopted TPU")
         keep_warm_count = raw.get("keep_warm_count", 0)
         if isinstance(keep_warm_count, bool) or not isinstance(
             keep_warm_count, int
@@ -409,6 +414,7 @@ def fleet_spec_from_dict(data: dict[str, Any]) -> FleetSpec:
                 chip_limit=chip_limit,
                 runner_name=name,
                 keep_warm_count=keep_warm_count,
+                schedulable=schedulable,
             )
         )
 

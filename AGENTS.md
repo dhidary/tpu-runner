@@ -199,6 +199,9 @@ timestamp. Undesired capacity is deleted after `idle_timeout_seconds`;
 
 Adopted idle capacity is matched before managed demand. Compatible unpinned
 jobs may use it automatically; `tpu_name` remains an exact resource pin.
+Set `schedulable: false` on an adopted entry to keep its identity and chip
+allocation declared while its workers are being prepared. Existing attempts
+retain ownership and new jobs cannot be pinned to the entry.
 
 Pending jobs are ordered by:
 

@@ -589,12 +589,16 @@ class Controller:
                 )
                 if not matches:
                     continue
-                if tpu.ready_for_ssh(self.fleet.ssh_transport):
+                if entry.schedulable and tpu.ready_for_ssh(self.fleet.ssh_transport):
                     self._upsert_inventory_resource(resource_record_from_tpu(tpu, entry.id, adopted=entry.adopted))
-                elif tpu.name not in resources:
+                    continue
+                resource = resources.get(tpu.name)
+                if resource is None:
                     resource = resource_record_from_tpu(tpu, entry.id, adopted=entry.adopted)
-                    resource.status = "unavailable"
-                    self.store.upsert_resource(resource)
+                elif entry.schedulable or resource.status != "idle" or resource_is_busy(resource):
+                    continue
+                resource.status = "unavailable"
+                self.store.upsert_resource(resource)
 
     def refresh_queued_resources(self, queued: list[QueuedResource]) -> None:
         """Persist exact managed ordinals before a TPU VM exists."""
@@ -660,6 +664,7 @@ class Controller:
             if (
                 entry is None
                 or not entry.adopted
+                or not entry.schedulable
                 or not resource.adopted
                 or resource.status not in {"idle", "unavailable"}
                 or resource.current_job_id
@@ -1301,10 +1306,12 @@ class Controller:
 
     def assign_pending_jobs(self) -> set[str]:
         assigned_attempt_ids: set[str] = set()
+        schedulable_entries = {entry.id for entry in self.fleet.tpus if entry.schedulable}
         resources = [
             resource
             for resource in self.store.list_resources()
             if resource.status == "idle"
+            and resource.fleet_entry_id in schedulable_entries
             and resource_is_declared_for_fleet(resource, self.fleet)
         ]
         jobs = self.store.list_jobs_with_statuses({"pending"})

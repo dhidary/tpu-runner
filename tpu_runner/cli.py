@@ -713,7 +713,7 @@ def bootstrap_ready(deployment_path: Path, startup_path: Path) -> int:
             tpu
             for tpu in tpus
             if tpu.ready_for_ssh(ssh_transport)
-            and any(resource_matches_entry(tpu, entry) for entry in fleet.tpus)
+            and any(entry.schedulable and resource_matches_entry(tpu, entry) for entry in fleet.tpus)
         ),
         key=lambda tpu: (tpu.zone, tpu.name),
     )
@@ -935,7 +935,7 @@ def build_status_payload(
                 "adopted": entry.adopted,
                 "ceiling_count": 1 if entry.adopted else entry.count,
                 "desired_count": (
-                    1 if entry.adopted else desired_counts.get(entry.id, 0)
+                    int(entry.schedulable) if entry.adopted else desired_counts.get(entry.id, 0)
                 ),
                 "keep_warm_count": entry.keep_warm_count,
                 "declared": declared,
@@ -1034,6 +1034,8 @@ def submit_jobs(path: Path, *, job_ids: Sequence[str] | None = None) -> int:
             target_entry = known_tpus.get(raw_spec.tpu_name)
             if target_entry is None:
                 raise ValueError(f"tpu_name is not declared in the fleet: {raw_spec.tpu_name}")
+            if not target_entry.schedulable:
+                raise ValueError(f"tpu_name is declared but disabled for scheduling: {raw_spec.tpu_name}")
             if not raw_spec.accepts_tpu_type(target_entry.type):
                 raise ValueError(
                     f"tpu_name {raw_spec.tpu_name} has type {target_entry.type}, "
@@ -1045,7 +1047,7 @@ def submit_jobs(path: Path, *, job_ids: Sequence[str] | None = None) -> int:
                     f"not requested zone {raw_spec.zone}"
                 )
         elif raw_spec.zone and not any(
-            raw_spec.accepts_tpu_type(entry.type)
+            entry.schedulable and raw_spec.accepts_tpu_type(entry.type)
             and raw_spec.zone == entry.zone
             for entry in fleet.tpus
         ):
