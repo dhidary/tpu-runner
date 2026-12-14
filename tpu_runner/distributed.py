@@ -35,6 +35,36 @@ def is_retryable_infrastructure_exit_set(exit_codes: set[int]) -> bool:
     )
 
 
+_CACHE_CLEANUP = r"""
+try_remove_cache() {
+  local blocked
+  [[ "$1" == "$CACHE_ROOT"/* ]] || return 1
+  # Restore traversal and deletion permissions only on our own directories.
+  # Never follow links or partially evict a tree with foreign directories.
+  blocked="$(find "$1" -xdev -type d \( ! -uid "$runner_uid" -o \
+    \( ! -perm -0700 ! -exec chmod u+rwx -- {} \; \) \) -print -quit)" || return 1
+  [[ -z "$blocked" ]] || return 1
+  rm -rf --one-file-system -- "$1"
+}
+
+evict_caches() {
+  local victim
+  cache_dirs_removed=0
+  free_kb="$(df --output=avail / | tail -n 1 | tr -d ' ' || echo invalid)"
+  [[ -d "$CACHE_ROOT" && "$free_kb" =~ ^[0-9]+$ ]] && (( free_kb < minimum_free_kb )) || return 0
+  while IFS= read -r -d '' victim; do
+    try_remove_cache "$victim" || continue
+    echo "[runner] evicted cache for disk pressure: $victim"
+    cache_dirs_removed=$((cache_dirs_removed + 1))
+    free_kb="$(df --output=avail / | tail -n 1 | tr -d ' ' || echo invalid)"
+    if [[ ! "$free_kb" =~ ^[0-9]+$ ]] || (( free_kb >= minimum_free_kb )); then
+      break
+    fi
+  done < <(find "$CACHE_ROOT" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %p\0' | sort -zn | cut -z -d' ' -f2-)
+}
+"""
+
+
 class TemporaryAccessError(RuntimeError):
     pass
 
@@ -634,23 +664,8 @@ if [[ -d "$WORK_ROOT" ]]; then
   work_entries_removed="$(find "$WORK_ROOT" -mindepth 1 -maxdepth 1 -printf '.\\n' | wc -l | tr -d ' ')"
   find "$WORK_ROOT" -mindepth 1 -maxdepth 1 -exec rm -rf -- {{}} +
 fi
-cache_dirs_removed=0
-free_kb="$(df --output=avail / | tail -n 1 | tr -d ' ' || echo invalid)"
-while [[ "$free_kb" =~ ^[0-9]+$ ]] && (( free_kb < minimum_free_kb )); do
-  [[ -d "$CACHE_ROOT" ]] || break
-  victim="$(find "$CACHE_ROOT" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %p\\n' | sort -n | head -n 1 | cut -d' ' -f2-)"
-  [[ -n "$victim" ]] || break
-  case "$victim" in
-    "$CACHE_ROOT"/*) ;;
-    *)
-      echo "[runner] refusing disk recovery for cache path outside runner root: $victim" >&2
-      exit 2
-      ;;
-  esac
-  rm -rf -- "$victim"
-  cache_dirs_removed=$((cache_dirs_removed + 1))
-  free_kb="$(df --output=avail / | tail -n 1 | tr -d ' ' || echo invalid)"
-done
+{_CACHE_CLEANUP}
+evict_caches
 free_kb_after="$(df --output=avail / | tail -n 1 | tr -d ' ' || echo invalid)"
 if [[ ! "$free_kb_after" =~ ^[0-9]+$ ]] || (( free_kb_after < minimum_free_kb )); then
   echo "[runner] adopted TPU disk recovery could not restore root floor: free_kb=$free_kb_after required_kb=$minimum_free_kb" >&2
@@ -1050,8 +1065,11 @@ echo "TPU_RUNNER_LAUNCHED $HOST $wrapper_pid"
             prepare_lines.append(
                 f"""
 target="$CACHE_ROOT"/{key}
-if [[ -e "$target" && ! -f "$target/.ready" ]]; then
-  rm -rf "$target"
+if [[ -L "$target" || ( -e "$target" && ! -f "$target/.ready" ) ]]; then
+  if ! try_remove_cache "$target"; then
+    echo "[runner] cannot reset incomplete cache: $target" >&2
+    exit 2
+  fi
 fi
 """
             )
@@ -1070,13 +1088,17 @@ ln -s "$target" "$link"
         return f"""
 CACHE_ROOT={shlex.quote(self.cache_root)}
 mkdir -p "$CACHE_ROOT"
+[[ "$(readlink -f -- "$CACHE_ROOT")" == "$CACHE_ROOT" ]] || exit 2
+{_CACHE_CLEANUP}
 for cache_dir in "$CACHE_ROOT"/*; do
   [[ -d "$cache_dir" ]] || continue
   keep=0
   for declared_key in {declared}; do
     [[ "$(basename "$cache_dir")" == "$declared_key" ]] && keep=1
   done
-  [[ "$keep" == "1" ]] || rm -rf "$cache_dir"
+  if [[ "$keep" != "1" ]] && ! try_remove_cache "$cache_dir"; then
+    echo "[runner] keeping protected cache: $cache_dir" >&2
+  fi
 done
 {''.join(prepare_lines)}
 minimum_free_kb="${{TPU_RUNNER_MIN_ROOT_FREE_KB:-{MINIMUM_ROOT_FREE_KB}}}"
@@ -1084,14 +1106,7 @@ if [[ ! "$minimum_free_kb" =~ ^[0-9]+$ ]] || (( minimum_free_kb < 1048576 )); th
   echo "[runner] invalid TPU_RUNNER_MIN_ROOT_FREE_KB=$minimum_free_kb; minimum=1048576" >&2
   exit 2
 fi
-free_kb="$(df --output=avail / | tail -n 1 | tr -d ' ' || echo 0)"
-while [[ "$free_kb" =~ ^[0-9]+$ ]] && (( free_kb < minimum_free_kb )); do
-  victim="$(find "$CACHE_ROOT" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %p\n' | sort -n | head -n 1 | cut -d' ' -f2-)"
-  [[ -n "$victim" ]] || break
-  echo "[runner] evicting cache for disk pressure: $victim"
-  rm -rf "$victim"
-  free_kb="$(df --output=avail / | tail -n 1 | tr -d ' ' || echo 0)"
-done
+evict_caches
 if [[ ! "$free_kb" =~ ^[0-9]+$ ]] || (( free_kb < minimum_free_kb )); then
   echo "[runner] unsafe root disk: free_kb=$free_kb required_kb=$minimum_free_kb" >&2
   exit 2
