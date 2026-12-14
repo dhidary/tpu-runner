@@ -1,10 +1,10 @@
 # TPU Runner
 
-`tpu-runner` is a job orchestrator designed to **maximize utilization of your Google Cloud TPU allocation.** 
+`tpu-runner` is a job orchestrator designed to maximize utilization of your Google Cloud TPU allocation. 
 
-It **races capacity** requests across compatible TPU types and regions, **assigns jobs** efficiently, **retries jobs** interrupted by Spot preemptions, and **automatically scales** capacity with demand. It also minimizes inter-region transfer costs, prepares a clean workspace for new jobs, and lets related jobs reuse local caches (e.g. for previously compiled XLA artifacts or software environments).
+It **races capacity** requests across compatible TPU types and regions (if enabled), **assigns jobs** efficiently, **retries jobs** interrupted by Spot preemptions, and **automatically scales** capacity with demand. It also **minimizes inter-region transfer costs**, prepares a clean workspace for new jobs, lets related jobs reuse local caches (e.g. for previously compiled XLA artifacts), and maintains a **priority based queue**.
 
-We use Firestore for queue and orchestration state, GCS for source bundles and job artifacts, and a Cloud Run controller to manage TPU capacity and execution.
+The project uses Firestore for queue and orchestration state, GCS for source bundles and job artifacts, and a Cloud Run controller to manage TPU capacity and execution.
 
 ## Install
 
@@ -28,11 +28,7 @@ gcloud auth application-default login
 gcloud config set project YOUR_PROJECT_ID
 ```
 
-Submissions use refreshable Application Default Credentials (ADC), including
-bundle/spec uploads and remote YAML downloads. Deployment and TPU management
-still require `gcloud`; its login is separate from ADC. For unattended
-submissions, use an attached service account or Workload Identity Federation:
-human ADC credentials can still require interactive reauthentication.
+Submissions use refreshable Application Default Credentials (ADC), so being signed out of Google Cloud does not interrupt work.
 
 ## Set up the runner
 
@@ -108,11 +104,8 @@ tpu-runner cancel JOB_ID
 
 Spot preemption and infrastructure failures return a job to
 `pending` with the same region and checkpoint directory by default. Set
-`retry_on_infrastructure_failure: false` on a job that cannot safely restart;
-infrastructure interruption then makes that job terminal instead of requeuing it.
-Use a controller that supports this field (0.1.11 or newer); updating only the
-client does not enable it. Application and setup
-failures are terminal. TPU Runner schedules higher-priority jobs first. Within
+`retry_on_infrastructure_failure: false` on a job that cannot safely restart.
+Application and setup failures are terminal. TPU Runner schedules higher-priority jobs first. Within
 each priority it considers the most constrained jobs first and moves flexible
 jobs to alternative idle TPUs when that allows more jobs to run.
 TPU Runner stores job bundles, logs, diagnostics, status, and checkpoints in the job’s GCS bucket, 
@@ -120,4 +113,4 @@ while your application data remains in the GCS buckets you provide.
 
 Use `tpu-runner --help` to see all commands and `tpu-runner COMMAND --help` for command-specific guidance.
 
-PRs and feature requests are welcome. Thank you to the [Google TPU Research Cloud (TRC) program](https://sites.research.google/trc/) for inspiring this work.
+PRs and feature requests are welcome. Thank you to the [Google TPU Research Cloud (TRC) program](https://sites.research.google/trc/) for supporting this work.
