@@ -107,12 +107,14 @@ def _authenticated_host_keys(project, resource):
         raise ValueError("incomplete TPU worker host-key coverage")
     lines = []
     seen_addresses = set()
+    dns_suffix = re.escape(f".{resource.zone}.c.{project}.internal")
+    worker_hostname = re.compile(rf"[a-z0-9][a-z0-9-]*-w-([0-9]+)(?:{dns_suffix})?")
     # gcloud uses response order to pair worker guest attributes with endpoints.
     for index, worker in enumerate(workers):
         items = worker.get("queryValue", {}).get("items", [])
         names = [item.get("value", "") for item in items if item.get("namespace") == "deviceInfo" and item.get("key") == "hostname"]
         keys = [item.get("value", "") for item in items if item.get("namespace") == "hostkeys" and item.get("key") == "ssh-ed25519"]
-        match = re.fullmatch(r"[a-z0-9][a-z0-9-]*-w-(\d+)", names[0]) if len(names) == 1 else None
+        match = worker_hostname.fullmatch(names[0]) if len(names) == 1 else None
         if not match or len(keys) != 1:
             raise ValueError("missing or ambiguous authenticated worker host key")
         if int(match[1]) != index:
