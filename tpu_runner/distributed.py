@@ -136,6 +136,7 @@ def _authenticated_host_keys(project, resource):
     if not endpoints or len(endpoints) != resource.worker_count or len(workers) != len(endpoints):
         raise ValueError("incomplete TPU worker host-key coverage")
     lines = []
+    routes = []
     seen_addresses = set()
     dns_suffix = re.escape(f".{resource.zone}.c.{project}.internal")
     worker_hostname = re.compile(rf"[a-z0-9][a-z0-9-]*-w-([0-9]+)(?:{dns_suffix})?")
@@ -153,6 +154,8 @@ def _authenticated_host_keys(project, resource):
         if len(raw) != 51 or raw[:19] != b"\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20":
             raise ValueError("malformed authenticated ED25519 host key")
         endpoint = endpoints[index]
+        # IAP resolves the bare worker name; v6e images publish the zonal FQDN.
+        routes.append((endpoint.get("ipAddress", ""), names[0].split(".", 1)[0]))
         addresses = [endpoint.get("ipAddress", "")]
         external = endpoint.get("accessConfig", {}).get("externalIp")
         if external:
@@ -164,12 +167,12 @@ def _authenticated_host_keys(project, resource):
             seen_addresses.add(canonical_address)
             lines.append(f"{address} ssh-ed25519 {keys[0]}\n")
     identity = json.dumps([project, resource.zone, resource.tpu_name, after["id"], after["createTime"]]).encode()
-    return identity, "".join(sorted(lines))
+    return identity, "".join(sorted(lines)), routes
 
 
 @contextmanager
-def _preinstalled_ssh_flags(project, resource, user, private_key):
-    identity, trusted_keys = _authenticated_host_keys(project, resource)
+def _preinstalled_ssh_flags(project, resource, user, private_key, iap):
+    identity, trusted_keys, routes = _authenticated_host_keys(project, resource)
     with _SSH_HOSTS_LOCK:
         root = Path(_ssh_state_directory().name)
         _check_private_path(root, directory=True)
@@ -198,7 +201,18 @@ def _preinstalled_ssh_flags(project, resource, user, private_key):
             with os.fdopen(fd, "w") as handle:
                 handle.write(content)
             _check_private_path(path)
-        yield [
+        iap_flags = []
+        if iap:
+            # Tunnel to each worker's bare name instead of gcloud's guest
+            # attribute hostname, which IAP cannot look up when fully qualified.
+            config = Path(directory) / "ssh_config"
+            config.write_text("".join(
+                f"Host {address}\n  ProxyCommand gcloud compute start-iap-tunnel {name} %p"
+                f" --listen-on-stdin --zone={resource.zone} --project={project} --verbosity=warning\n"
+                for address, name in routes
+            ))
+            iap_flags = [f"--ssh-flag=-F {shlex.quote(str(config))}"]
+        yield iap_flags + [
             f"--ssh-key-file={key}",
             "--plain",
             f"--ssh-flag=-i {shlex.quote(str(key))}",
@@ -1126,11 +1140,12 @@ fi
         if bool(ssh_user) != bool(ssh_private_key):
             raise ValueError("TPU_RUNNER_SSH_USER and TPU_RUNNER_SSH_PRIVATE_KEY must be set together")
         if ssh_user:
-            with _preinstalled_ssh_flags(self.project, resource, ssh_user, ssh_private_key) as flags:
-                return self._run_tpu_vm_ssh_all(resource, script, f"{ssh_user}@{resource.tpu_name}", flags)
+            iap = self.ssh_transport == "iap"
+            with _preinstalled_ssh_flags(self.project, resource, ssh_user, ssh_private_key, iap) as flags:
+                return self._run_tpu_vm_ssh_all(resource, script, f"{ssh_user}@{resource.tpu_name}", flags, gcloud_iap=False)
         return self._run_tpu_vm_ssh_all(resource, script, resource.tpu_name, [])
 
-    def _run_tpu_vm_ssh_all(self, resource, script, target, ssh_flags):
+    def _run_tpu_vm_ssh_all(self, resource, script, target, ssh_flags, gcloud_iap=True):
         command = [
             "gcloud",
             "alpha",
@@ -1145,7 +1160,8 @@ fi
             f"--command={encoded_bash_command(script)}",
         ]
         if self.ssh_transport == "iap":
-            command.insert(-2, "--tunnel-through-iap")
+            if gcloud_iap:
+                command.insert(-2, "--tunnel-through-iap")
         elif self.ssh_transport != "direct":
             raise ValueError(f"unsupported SSH transport: {self.ssh_transport!r}")
         command[-1:-1] = ssh_flags
