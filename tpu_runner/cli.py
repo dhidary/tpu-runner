@@ -699,6 +699,8 @@ def materialize_path(path: str) -> Path:
 
 
 def bootstrap_ready(deployment_path: Path, startup_path: Path) -> int:
+    from .distributed import iap_ssh_config_flag, iap_worker_routes
+    from .runtime import ResourceRecord
     from .gcp import ConcurrentInventoryGCPClient, resource_matches_entry
 
     fleet = load_fleet_spec(deployment_path)
@@ -727,9 +729,15 @@ def bootstrap_ready(deployment_path: Path, startup_path: Path) -> int:
             "--quiet",
             f"--command={remote_command}",
         ]
-        if ssh_transport == "iap":
-            command.insert(-2, "--tunnel-through-iap")
-        subprocess.run(command, check=True)
+        with tempfile.TemporaryDirectory(prefix="tpu-runner-ssh-") as directory:
+            if ssh_transport == "iap":
+                resource = ResourceRecord(
+                    id=tpu.name, tpu_name=tpu.name, zone=tpu.zone,
+                    tpu_type=tpu.accelerator_type, worker_count=tpu.worker_count,
+                )
+                routes = iap_worker_routes(fleet.project, resource)
+                command.insert(-1, iap_ssh_config_flag(fleet.project, tpu.zone, routes, Path(directory)))
+            subprocess.run(command, check=True)
         print(f"bootstrapped ready TPU {tpu.name}")
     return 0
 

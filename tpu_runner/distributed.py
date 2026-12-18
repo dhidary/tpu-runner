@@ -170,6 +170,21 @@ def _authenticated_host_keys(project, resource):
     return identity, "".join(sorted(lines)), routes
 
 
+def iap_worker_routes(project, resource):
+    return _authenticated_host_keys(project, resource)[2]
+
+
+def iap_ssh_config_flag(project, zone, routes, directory):
+    """Tunnel each worker IP through IAP by its bare name, which IAP can resolve."""
+    config = directory / "ssh_config"
+    config.write_text("".join(
+        f"Host {address}\n  ProxyCommand gcloud compute start-iap-tunnel {name} %p"
+        f" --listen-on-stdin --zone={zone} --project={project} --verbosity=warning\n"
+        for address, name in routes
+    ))
+    return f"--ssh-flag=-F {shlex.quote(str(config))}"
+
+
 @contextmanager
 def _preinstalled_ssh_flags(project, resource, user, private_key, iap):
     identity, trusted_keys, routes = _authenticated_host_keys(project, resource)
@@ -205,13 +220,7 @@ def _preinstalled_ssh_flags(project, resource, user, private_key, iap):
         if iap:
             # Tunnel to each worker's bare name instead of gcloud's guest
             # attribute hostname, which IAP cannot look up when fully qualified.
-            config = Path(directory) / "ssh_config"
-            config.write_text("".join(
-                f"Host {address}\n  ProxyCommand gcloud compute start-iap-tunnel {name} %p"
-                f" --listen-on-stdin --zone={resource.zone} --project={project} --verbosity=warning\n"
-                for address, name in routes
-            ))
-            iap_flags = [f"--ssh-flag=-F {shlex.quote(str(config))}"]
+            iap_flags = [iap_ssh_config_flag(project, resource.zone, routes, Path(directory))]
         yield iap_flags + [
             f"--ssh-key-file={key}",
             "--plain",
