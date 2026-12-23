@@ -22,12 +22,16 @@ if ! command -v loginctl >/dev/null 2>&1; then
   echo "tpu-runner requires loginctl to keep the runner user manager alive" >&2
   exit 1
 fi
-loginctl enable-linger tpurunner
-linger_enabled="$(loginctl show-user tpurunner --property=Linger --value 2>/dev/null || true)"
-if [[ "$linger_enabled" != "yes" ]]; then
-  echo "tpu-runner could not enable systemd linger for tpurunner" >&2
-  exit 1
-fi
+linger_deadline=$((SECONDS + 30))
+until loginctl enable-linger tpurunner &&
+      linger_enabled="$(loginctl show-user tpurunner --property=Linger --value)" &&
+      [[ "$linger_enabled" == "yes" ]]; do
+  if (( SECONDS >= linger_deadline )); then
+    echo "tpu-runner could not verify systemd linger for tpurunner after 30s" >&2
+    exit 1
+  fi
+  sleep 1
+done
 install -d -m 700 -o tpurunner -g tpurunner /home/tpurunner/.ssh
 printf '%s\n' '__TPU_RUNNER_SSH_PUBLIC_KEY__' \
   > /home/tpurunner/.ssh/authorized_keys
