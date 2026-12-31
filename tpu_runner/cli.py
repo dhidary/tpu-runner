@@ -457,6 +457,9 @@ def _main(argv: list[str] | None = None) -> int:
         return 0
     if args.command == "validate-jobs":
         specs = load_job_specs(materialize_path(args.path))
+        if os.environ.get("TPU_RUNNER_DEPLOYMENT") or DEFAULT_DEPLOYMENT_PATH.is_file():
+            fleet, _ = runner_fleet()
+            validate_job_tpu_types(specs, fleet)
         jobs = []
         for job in specs:
             item = asdict(job)
@@ -1001,6 +1004,20 @@ def select_job_specs(
     return selected
 
 
+def validate_job_tpu_types(specs: Sequence[JobSpec], fleet) -> None:
+    available = {entry.type for entry in fleet.tpus if entry.schedulable}
+    for spec in specs:
+        if spec.tpu == "any":
+            continue
+        requested = (spec.tpu,) if isinstance(spec.tpu, str) else spec.tpu
+        unknown = set(requested) - available
+        if unknown:
+            raise ValueError(
+                f"job {spec.id!r} requests unavailable TPU type(s): {', '.join(sorted(unknown))}. "
+                f"Use exact fleet names: {', '.join(sorted(available))}"
+            )
+
+
 def submit_jobs(path: Path, *, job_ids: Sequence[str] | None = None) -> int:
     from .gcp import generated_resource_names
     from .placement import (
@@ -1026,6 +1043,7 @@ def submit_jobs(path: Path, *, job_ids: Sequence[str] | None = None) -> int:
     raw_specs = select_job_specs(job_specs_from_dict(data), job_ids)
 
     fleet, project = runner_fleet()
+    validate_job_tpu_types(raw_specs, fleet)
     known_tpus = {
         entry.existing: entry
         for entry in fleet.tpus

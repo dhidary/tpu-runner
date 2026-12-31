@@ -72,7 +72,9 @@ jobs:
     command: python3 -m pip install -r requirements.txt && touch "$PIP_CACHE_DIR/.ready" && python3 train.py --data "$JOB_BUCKET/data" --checkpoints "$CHECKPOINT_GCS_DIR"
 ```
 
-- `tpu` may contain one or several compatible TPU types to race.
+- Use exact fleet names in `tpu` (e.g. `[v6e-16, v5litepod-16]`). Submission
+  checks every type. `validate-jobs` also checks them when you set
+  `TPU_RUNNER_DEPLOYMENT` or have a local `deployment.yaml`.
 - Omit `zone` and `tpu_name` to race all compatible fleet capacity. Set `zone`
   to use one zone, or `tpu_name` to use one exact declared TPU.
 - Create one listed bucket in each candidate region and mirror required data at
